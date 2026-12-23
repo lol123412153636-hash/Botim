@@ -4,30 +4,210 @@ jobs:
   build:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v5
       - uses: actions/setup-java@v5
         with: { distribution: temurin, java-version: '17' }
       - uses: gradle/actions/setup-gradle@v4
         with: { gradle-version: '8.7' }
-      - name: Find the project (root, subfolder or zip)
-        id: find
+      - name: Write project
         run: |
-          f=$(find . -name settings.gradle | head -n 1)
-          if [ -z "$f" ]; then
-            z=$(find . -iname '*.zip' | head -n 1)
-            if [ -n "$z" ]; then unzip -oq "$z" -d unzipped; fi
-            f=$(find . -name settings.gradle | head -n 1)
-          fi
-          if [ -z "$f" ]; then
-            echo "::error::No settings.gradle or project zip in the repo. Files found:"
-            find . -type f -not -path './.git/*'
-            exit 1
-          fi
-          echo "dir=$(dirname "$f")" >> "$GITHUB_OUTPUT"
+          mkdir -p p/app/src/main/java/com/example/botimnoads p/app/src/main/res/values p/app/src/main/assets
+          cd p
+          cat > settings.gradle <<'EOF'
+          pluginManagement {
+              repositories {
+                  google()
+                  maven { url 'https://maven-central.storage-download.googleapis.com/maven2/' }
+                  gradlePluginPortal()
+              }
+          }
+          dependencyResolutionManagement {
+              repositories {
+                  google()
+                  maven { url 'https://maven-central.storage-download.googleapis.com/maven2/' }
+                  maven { url 'https://api.xposed.info/' }
+              }
+          }
+          rootProject.name = 'BotimNoAds'
+          include ':app'
+          EOF
+          cat > build.gradle <<'EOF'
+          plugins { id 'com.android.application' version '8.5.2' apply false }
+          EOF
+          cat > app/build.gradle <<'EOF'
+          plugins { id 'com.android.application' }
+          android {
+              namespace 'com.example.botimnoads'
+              compileSdk 34
+              defaultConfig {
+                  applicationId 'com.example.botimnoads'
+                  minSdk 24
+                  targetSdk 34
+                  versionCode 1
+                  versionName '1.0'
+              }
+          }
+          dependencies { compileOnly 'de.robv.android.xposed:api:82' }
+          EOF
+          cat > app/src/main/AndroidManifest.xml <<'EOF'
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+              <application android:label="BOTIM No Ads">
+                  <meta-data android:name="xposedmodule" android:value="true" />
+                  <meta-data android:name="xposeddescription" android:value="Removes BOTIM built-in ads (4.23.1)" />
+                  <meta-data android:name="xposedminversion" android:value="82" />
+                  <meta-data android:name="xposedscope" android:resource="@array/scope" />
+              </application>
+          </manifest>
+          EOF
+          cat > app/src/main/res/values/arrays.xml <<'EOF'
+          <resources>
+              <string-array name="scope"><item>im.thebot.messenger</item></string-array>
+          </resources>
+          EOF
+          cat > app/src/main/assets/xposed_init <<'EOF'
+          com.example.botimnoads.Hook
+          EOF
+          cat > app/src/main/java/com/example/botimnoads/Hook.java <<'EOF'
+          package com.example.botimnoads;
+
+          import android.view.View;
+
+          import java.util.LinkedHashMap;
+          import java.util.Map;
+
+          import de.robv.android.xposed.IXposedHookLoadPackage;
+          import de.robv.android.xposed.XC_MethodHook;
+          import de.robv.android.xposed.XC_MethodReplacement;
+          import de.robv.android.xposed.XposedBridge;
+          import de.robv.android.xposed.XposedHelpers;
+          import de.robv.android.xposed.callbacks.XC_LoadPackage.LoadPackageParam;
+
+          public class Hook implements IXposedHookLoadPackage {
+
+              private ClassLoader cl;
+
+              @Override
+              public void handleLoadPackage(LoadPackageParam lp) {
+                  if (!"im.thebot.messenger".equals(lp.packageName)) return;
+                  cl = lp.classLoader;
+
+                  callsOnly();
+
+                  constant("ff0.m", "L", true);
+                  constant("ff0.m", "v", false, String.class);
+                  constant("com.google.protobuf.m6", "n", false, String.class);
+                  constant("hq.a", "d", false, String.class);
+
+                  hookAll("com.algento.brtcuikit.view.proxy.advertisement.AdvertisementViewProxy",
+                          "registerAdView", XC_MethodReplacement.DO_NOTHING);
+
+                  XC_MethodHook hide = new XC_MethodHook() {
+                      @Override
+                      protected void beforeHookedMethod(MethodHookParam p) {
+                          ((View) p.thisObject).setVisibility(View.GONE);
+                          p.setResult(null);
+                      }
+                  };
+                  hookAll("im.thebot.ads_api.common.ui.home_list.SessionAdView", "a", hide);
+                  hookAll("im.thebot.ads_api.common.ui.home_list.SmallSizedAdView", "a", hide);
+              }
+
+              private void callsOnly() {
+                  final String main = "im.thebot.main.main_page.MainActivity";
+                  final Class<?> calls;
+                  try {
+                      calls = XposedHelpers.findClass("or0.d", cl);
+                  } catch (Throwable t) {
+                      XposedBridge.log("BotimNoAds: FAILED calls tab " + t);
+                      return;
+                  }
+                  try {
+                      XposedBridge.hookAllConstructors(XposedHelpers.findClass("pp0.r0", cl), new XC_MethodHook() {
+                          @Override
+                          protected void beforeHookedMethod(MethodHookParam p) {
+                              for (int i = 0; i < p.args.length; i++) {
+                                  if (!(p.args[i] instanceof Map)) continue;
+                                  Map<Object, Object> copy = new LinkedHashMap<Object, Object>((Map<?, ?>) p.args[i]);
+                                  if (keepOnly(copy, calls)) p.args[i] = copy;
+                              }
+                          }
+                      });
+                  } catch (Throwable t) {
+                      XposedBridge.log("BotimNoAds: FAILED tab state " + t);
+                  }
+                  hookAll(main, "t0", new XC_MethodHook() {
+                      @Override
+                      protected void afterHookedMethod(MethodHookParam p) {
+                          keepOnly((Map<?, ?>) p.getResult(), calls);
+                      }
+                  });
+                  XC_MethodHook toCalls = new XC_MethodHook() {
+                      @Override
+                      protected void beforeHookedMethod(MethodHookParam p) {
+                          p.args[0] = p.thisObject != null
+                                  ? XposedHelpers.callMethod(p.thisObject, "o0")
+                                  : XposedHelpers.newInstance(calls, 0);
+                      }
+                  };
+                  hookAll(main, "u0", toCalls);
+                  hookAll(main, "y0", toCalls);
+                  hookAll(main, "onResume", new XC_MethodHook() {
+                      @Override
+                      protected void afterHookedMethod(MethodHookParam p) {
+                          final Object activity = p.thisObject;
+                          ((android.app.Activity) activity).getWindow().getDecorView().post(new Runnable() {
+                              @Override
+                              public void run() {
+                                  try {
+                                      XposedHelpers.callMethod(activity, "y0",
+                                              XposedHelpers.callMethod(activity, "o0"), null);
+                                  } catch (Throwable t) {
+                                      XposedBridge.log("BotimNoAds: FAILED open calls " + t);
+                                  }
+                              }
+                          });
+                      }
+                  });
+                  String frag = "im.thebot.main.main_page.calls.CallsFragment";
+                  hookAll(frag, "H", XC_MethodReplacement.DO_NOTHING);
+                  hookAll(frag, "P", XC_MethodReplacement.DO_NOTHING);
+              }
+
+              private static boolean keepOnly(Map<?, ?> tabs, Class<?> keep) {
+                  boolean found = false;
+                  for (Object v : tabs.values()) found |= keep.isInstance(v);
+                  if (!found) return false;
+                  java.util.Iterator<?> it = tabs.values().iterator();
+                  while (it.hasNext()) if (!keep.isInstance(it.next())) it.remove();
+                  return true;
+              }
+
+              private void constant(String cls, String method, Object value, Class<?>... args) {
+                  Object[] a = new Object[args.length + 1];
+                  System.arraycopy(args, 0, a, 0, args.length);
+                  a[args.length] = XC_MethodReplacement.returnConstant(value);
+                  try {
+                      XposedHelpers.findAndHookMethod(cls, cl, method, a);
+                      XposedBridge.log("BotimNoAds: hooked " + cls + "." + method);
+                  } catch (Throwable t) {
+                      XposedBridge.log("BotimNoAds: FAILED " + cls + "." + method + " " + t);
+                  }
+              }
+
+              private void hookAll(String cls, String method, XC_MethodHook callback) {
+                  try {
+                      int n = XposedBridge.hookAllMethods(
+                              XposedHelpers.findClass(cls, cl), method, callback).size();
+                      XposedBridge.log("BotimNoAds: hooked " + n + " x " + cls + "." + method);
+                  } catch (Throwable t) {
+                      XposedBridge.log("BotimNoAds: FAILED " + cls + "." + method + " " + t);
+                  }
+              }
+          }
+          EOF
       - run: gradle assembleDebug
-        working-directory: ${{ steps.find.outputs.dir }}
+        working-directory: p
       - uses: actions/upload-artifact@v4
         with:
           name: BotimNoAds
-          path: ${{ steps.find.outputs.dir }}/app/build/outputs/apk/debug/*.apk
+          path: p/app/build/outputs/apk/debug/*.apk
           if-no-files-found: error
